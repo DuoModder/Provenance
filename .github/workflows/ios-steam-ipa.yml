@@ -49,6 +49,25 @@ jobs:
         with:
           xcode-version: ${{ env.XCODE_VERSION }}
 
+      # The hosted image is a 14 GB disk with several full Xcode copies. A Provenance
+      # archive fills that disk (the previous run died with "No space left on device"
+      # while writing Swift modules). Keep only the selected toolchain.
+      - name: Free disk space
+        run: |
+          df -h /
+          for app in /Applications/Xcode*.app; do
+            case "$app" in
+              /Applications/Xcode_27.2.app|/Applications/Xcode_27.2.0.app) continue ;;
+            esac
+            echo "Removing $app"
+            sudo rm -rf "$app"
+          done
+          sudo rm -rf /Library/Developer/CoreSimulator || true
+          rm -rf "$HOME/Library/Developer/CoreSimulator" "$HOME/Library/Developer/Xcode/Archives" || true
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          df -h /
+
       - name: Install Metal toolchain
         run: |
           if ! xcodebuild -showComponent MetalToolchain | grep -q 'Status: installed'; then
