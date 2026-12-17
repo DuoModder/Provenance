@@ -1,0 +1,253 @@
+# Fork-only sideload build for DuoModder/Provenance.
+# Unsigned iOS IPA (extensions stripped, one App ID) for SideStore.
+# Does not run on Provenance-Emu/Provenance. Does not post releases, comments, or webhooks.
+name: iOS IPA (Steam Controller)
+
+on:
+  push:
+    branches:
+      - steam-controller
+    paths-ignore:
+      - '**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: ios-steam-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SWIFT_PACKAGE_ALLOW_WRITING_TO_DIRECTORY: ${{ github.workspace }}
+  XCODE_VERSION: '27.2'
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+
+jobs:
+  ios:
+    name: Unsigned iOS IPA (no extensions)
+    if: github.repository == 'DuoModder/Provenance'
+    # GitHub-hosted image. Xcode 27.2 is installed here; macos-26 stops at Xcode 26.
+    runs-on: xcode-27
+    timeout-minutes: 180
+    steps:
+      - name: Configure Git LFS
+        run: |
+          git lfs version
+          git lfs install --skip-repo
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 0
+
+      - name: Select Xcode 27.2
+        uses: maxim-lobanov/setup-xcode@v1.6.0
+        with:
+          xcode-version: ${{ env.XCODE_VERSION }}
+
+      # The hosted image is a 14 GB disk with several full Xcode copies. A Provenance
+      # archive fills that disk (the previous run died with "No space left on device"
+      # while writing Swift modules). Keep only the selected toolchain.
+      - name: Free disk space
+        run: |
+          df -h /
+          for app in /Applications/Xcode*.app; do
+            case "$app" in
+              /Applications/Xcode_27.2.app|/Applications/Xcode_27.2.0.app) continue ;;
+            esac
+            echo "Removing $app"
+            sudo rm -rf "$app"
+          done
+          sudo rm -rf /Library/Developer/CoreSimulator || true
+          rm -rf "$HOME/Library/Developer/CoreSimulator" "$HOME/Library/Developer/Xcode/Archives" || true
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          df -h /
+
+      - name: Install Metal toolchain
+        run: |
+          if ! xcodebuild -showComponent MetalToolchain | grep -q 'Status: installed'; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
+      - name: Cache submodules
+        id: cache-submodules
+        uses: actions/cache@v4
+        with:
+          path: |
+            .git/modules
+            Cores
+            CoresRetro
+            Dependencies
+            PVRcheevos
+            !Cores/Azahar/build
+            !Cores/Dolphin/dolphin-ios/build-*
+          key: submodules-${{ runner.os }}-${{ hashFiles('.gitmodules') }}-${{ github.sha }}
+          restore-keys: |
+            submodules-${{ runner.os }}-${{ hashFiles('.gitmodules') }}-
+
+      - name: Restore parent-repo files inside cached paths
+        if: steps.cache-submodules.outputs.cache-hit == 'true'
+        run: git checkout HEAD -- Cores CoresRetro Dependencies PVRcheevos 2>/dev/null || true
+
+      - name: Initialize submodules
+        run: ./Scripts/ci/ci-init-submodules.sh
+
+      - name: Choose prebuilt or source core engines
+        run: python3 Scripts/cores/prebuilt_cores.py --github-env
+
+      - name: Set build number
+        run: |
+          echo "BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          echo "MARKETING_VERSION=$(grep 'MARKETING_VERSION' Build.xcconfig | cut -d'=' -f2 | xargs)" >> "$GITHUB_ENV"
+
+      - name: Cache RetroArch libretro dylibs
+        uses: actions/cache@v4
+        with:
+          path: |
+            CoresRetro/RetroArch/modules
+            CoresRetro/RetroArch/modules_compressed
+          key: ${{ runner.os }}-retroarch-modules-iphoneos-${{ hashFiles('CoresRetro/RetroArch/scripts/urls*.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-retroarch-modules-iphoneos-
+
+      - name: Fetch locally-built core dylibs
+        env:
+          GH_TOKEN: ${{ secrets.DYLIBS_TOKEN }}
+        run: |
+          [ -n "${GH_TOKEN}" ] || unset GH_TOKEN
+          ./CoresRetro/RetroArch/scripts/local-dylibs.sh fetch || true
+
+      - name: Cache SPM
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-spm-steam-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-spm-steam-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}-
+            ${{ runner.os }}-spm-steam-
+
+      - name: Cache PVLookup databases
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/PVLookupDatabases
+          key: lookup-databases-${{ hashFiles('Scripts/lookup/databases.lock.json') }}
+
+      - name: Cache Azahar release ZIPs
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Provenance/cores/azahar-release-zips
+          key: azahar-release-${{ runner.os }}-ios-${{ hashFiles('Scripts/cores/azahar-release.json') }}
+
+      - name: Fetch PVLookup databases
+        run: bash Scripts/lookup/fetch-lookup-databases.sh Scripts/lookup/databases.lock.json LookupDatabases
+
+      - name: Install dependencies
+        run: |
+          for tool in ldid xcbeautify cmake ninja; do
+            command -v "$tool" >/dev/null 2>&1 || brew install "$tool"
+          done
+
+      - name: Mark the IPA as a sideload build
+        run: |
+          plist=Provenance/Provenance-AppStore-Info.plist
+          /usr/libexec/PlistBuddy -c "Delete :PVAppType" "$plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :PVAppType string standard" "$plist"
+
+      - name: Prepare pinned Azahar and Dolphin cores
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 Scripts/cores/prepare_azahar_release.py ios
+          python3 Cores/Dolphin/dolphin-ios/Tools/core/fetch_core.py --strict
+
+      - name: Archive (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -configuration Release \
+            -workspace Provenance.xcworkspace \
+            -scheme "Provenance (AppStore) (Release)" \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            MARKETING_VERSION="${MARKETING_VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+            archive \
+            -archivePath ./archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            SKIP_INSTALL=NO \
+            DEVELOPMENT_TEAM=S32Z3HMYVQ \
+            ORG_IDENTIFIER=org.provenance-emu \
+            PV_ALPHA_SIDELOAD=YES \
+            2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | xcbeautify
+          if [ ! -d "archive.xcarchive/Products/Applications/Provenance.app" ]; then
+            echo "::error::Provenance.app was not produced"
+            find archive.xcarchive -name "*.app" -maxdepth 5 || true
+            exit 1
+          fi
+
+      - name: Print build errors on failure
+        if: failure()
+        run: |
+          if [ -f "$RUNNER_TEMP/xcodebuild.log" ]; then
+            echo "::group::Compiler/linker diagnostics"
+            grep -E ": (fatal )?error:|^::error" "$RUNNER_TEMP/xcodebuild.log" | tail -100 || true
+            echo "::endgroup::"
+            echo "::group::Failed build commands"
+            grep -A15 "The following build commands failed:" "$RUNNER_TEMP/xcodebuild.log" || true
+            echo "::endgroup::"
+            echo "::group::Last 80 lines"
+            tail -80 "$RUNNER_TEMP/xcodebuild.log"
+            echo "::endgroup::"
+          fi
+
+      - name: Upload xcodebuild log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log-steam-ios
+          path: ${{ runner.temp }}/xcodebuild.log
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Fakesign (expand entitlement placeholders)
+        run: |
+          app=archive.xcarchive/Products/Applications/Provenance.app
+          bundle_id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Info.plist")
+          app_group=$(/usr/libexec/PlistBuddy -c "Print :APP_GROUP_IDENTIFIER" "$app/Info.plist")
+          icloud="iCloud.${app_group#group.}"
+          sed -e "s|\$(APP_GROUP_IDENTIFIER)|${app_group}|g" \
+              -e "s|\$(ICLOUD_CONTAINER_IDENTIFIER)|${icloud}|g" \
+              -e "s|\$(CFBundleIdentifier)|${bundle_id}|g" \
+              Provenance/Provenance-AppStore.entitlements > "$RUNNER_TEMP/fakesign.entitlements"
+          if grep -q 'APP_GROUP_IDENTIFIER\|ICLOUD_CONTAINER_IDENTIFIER\|CFBundleIdentifier' "$RUNNER_TEMP/fakesign.entitlements"; then
+            echo "::error::Entitlements still contain placeholders"
+            exit 1
+          fi
+          ldid -S"$RUNNER_TEMP/fakesign.entitlements" "$app/Provenance"
+
+      - name: Package NoExtensions IPA
+        run: |
+          bash Scripts/ci/package-ipa.sh \
+            archive.xcarchive/Products/Applications/Provenance.app \
+            Provenance-iOS-Steam-NoExtensions.ipa \
+            Provenance.app \
+            --without-extensions
+          ls -lh Provenance-iOS-Steam-NoExtensions.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Provenance-iOS-Steam-NoExtensions
+          path: Provenance-iOS-Steam-NoExtensions.ipa
+          if-no-files-found: error
+          retention-days: 14

@@ -74,6 +74,27 @@ Play retro games from 50+ classic consoles — no jailbreak required.
 
 ---
 
+## 2026 Steam Controller (this fork)
+
+This fork of [Provenance](https://github.com/Provenance-Emu/Provenance) (© Joseph Mattiello and the Provenance contributors; see `LICENSE.md`) drives the 2026 Steam Controller over Bluetooth on iOS. The driver is the MIT-licensed [SteamControllerKit](SteamControllerKit/LICENSE) package (`SteamControllerKit/CREDITS.md`), vendored from [DuoModder/NX2Apple](https://github.com/DuoModder/NX2Apple) branch `steam-controller`. Its sources are unchanged aside from the platform list in `Package.swift`. The 2015 Steam Controller library stays in the project for tvOS and is not started on iOS.
+
+Pair the pad by turning it off, then holding the right bumper, B, and the Steam button for about ten seconds until the light blinks. Pair it in Settings → Bluetooth. iOS does not expose this pad as a normal gamepad; in its default mode it behaves like a keyboard and mouse. Leave Provenance in front after pairing. If it types letters, turn the pad off and on again next to the phone.
+
+| Steam Controller | Provenance |
+|---|---|
+| A / B / X / Y (Xbox positions) | Face buttons, same positions |
+| LB / RB | L / R |
+| LT / RT | Analog triggers |
+| Stick clicks | L3 / R3 |
+| D-pad | D-pad, separate from the left stick |
+| Menu (≡) | Start |
+| View (−) | Select |
+| Steam button | Opens and closes the pause menu |
+
+The D-pad and the left stick both move through the library when a game is not running. Rear grips, the quick-access button, and the trackpads are not mapped.
+
+---
+
 ## ✨ Features
 
 <table>

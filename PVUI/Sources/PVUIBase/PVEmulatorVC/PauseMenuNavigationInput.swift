@@ -104,7 +104,9 @@ final class PauseMenuControllerInput {
         for controller in PVControllerManager.shared.controllers {
             /// The keyboard-backed controller is a snapshot; it navigates only where
             /// keyboard-driven navigation is on (Mac, or the iPad setting).
-            if controller.isSnapshot, !GamepadManager.isDesktopInputMode { continue }
+            // Keyboard snapshots are not a pad. The 2026 Steam Controller is also a
+            // snapshot (`withExtendedGamepad`) and does navigate this menu.
+            if controller.isSnapshot, !controller.pvIsPublishedSteamController, !GamepadManager.isDesktopInputMode { continue }
             guard let gamepad = controller.extendedGamepad else { continue }
             let stick = gamepad.leftThumbstick
             if gamepad.dpad.up.isPressed || stick.yAxis.value > Self.stickThreshold { held.insert(.up) }

@@ -85,9 +85,7 @@ public class GamepadManager: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             self?.connectGamepad()
-            self?.isControllerConnected = true
-            self?.hasPhysicalGamepad = GCController.controllers().contains { !$0.isRemote }
-            self?.updateNavigationInputAvailability()
+            self?.publishNavigationFlags()
         }
 
         let disconnectObserver = NotificationCenter.default.addObserver(
@@ -96,9 +94,8 @@ public class GamepadManager: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             DLOG("[GamepadManager] Gamepad disconnected")
-            self?.isControllerConnected = !GCController.controllers().isEmpty
-            self?.hasPhysicalGamepad = GCController.controllers().contains { !$0.isRemote }
-            self?.updateNavigationInputAvailability()
+            self?.connectGamepad()
+            self?.publishNavigationFlags()
         }
 
         let keyboardConnectObserver = NotificationCenter.default.addObserver(
@@ -221,8 +218,72 @@ public class GamepadManager: ObservableObject {
         }
     }
     
+    /// System controllers, plus a 2026 Steam Controller that GameController
+    /// itself does not list. Library menus read this class, not the player slots.
+    private func navigationControllers() -> [GCController] {
+        var pads = GCController.controllers()
+        let published = MainActor.assumeIsolated {
+            PVControllerManager.shared.controllers.filter(\.pvIsPublishedSteamController)
+        }
+        for pad in published where !pads.contains(where: { $0 === pad }) {
+            pads.append(pad)
+        }
+        return pads
+    }
+
+    private func publishNavigationFlags() {
+        let pads = navigationControllers()
+        isControllerConnected = !pads.isEmpty
+        hasPhysicalGamepad = pads.contains { pad in
+            if pad.pvIsPublishedSteamController { return true }
+            return !pad.isRemote && !pad.isKeyboard
+        }
+        updateNavigationInputAvailability()
+    }
+
+    /// Re-reads controllers after a Steam pad connects or disconnects.
+    func refreshNavigationControllers() {
+        connectGamepad()
+        publishNavigationFlags()
+    }
+
+    /// One menu step when the left stick crosses a cardinal threshold.
+    /// The D-pad keeps its own handler, so the two stay separate during play.
+    func noteMenuStickChange(from previous: SteamMenuStickDirection, to next: SteamMenuStickDirection) {
+        let release = menuStickEvent(previous, pressed: false)
+        let press = menuStickEvent(next, pressed: true)
+        DispatchQueue.main.async { [weak self] in
+            if let release {
+                self?.eventSubject.send(release)
+            }
+            if let press {
+                self?.eventSubject.send(press)
+            }
+        }
+    }
+
+    private func menuStickEvent(_ direction: SteamMenuStickDirection, pressed: Bool) -> GamepadEvent? {
+        switch direction {
+        case .center: return nil
+        case .up: return .verticalNavigation(1, pressed)
+        case .down: return .verticalNavigation(-1, pressed)
+        case .right: return .horizontalNavigation(1, pressed)
+        case .left: return .horizontalNavigation(-1, pressed)
+        }
+    }
+
     private func connectGamepad() {
-        guard let controller = GCController.current ?? GCController.controllers().first else {
+        let pads = navigationControllers()
+        let system = GCController.controllers()
+        // A real extended pad wins. The 2026 Steam Controller is not in the system
+        // list; a hollow system controller (no extended profile) must not hide it.
+        let current = GCController.current
+        let controller = (current?.extendedGamepad != nil ? current : nil)
+            ?? system.first { $0.extendedGamepad != nil }
+            ?? pads.first { $0.pvIsPublishedSteamController }
+            ?? current
+            ?? system.first
+        guard let controller else {
             DLOG("[GamepadManager] No gamepad connected")
             return
         }

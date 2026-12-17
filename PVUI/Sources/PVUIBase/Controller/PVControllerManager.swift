@@ -141,6 +141,10 @@ public final class PVControllerManager: NSObject, ObservableObject {
     /// controller; everything downstream (slots, cores, pause binding) sees only the wrapper.
     private let physicalProfileWrappers = PhysicalProfileControllerRegistry()
 #endif
+#if os(iOS)
+    /// Extended-gamepad snapshots for connected 2026 Steam Controllers.
+    private var steamController2026Pads: [GCController] = []
+#endif
     public private(set) var keyboardController: GCController?
     public var hasControllers: Bool {
         return player1 != nil || player2 != nil || player3 != nil || player4 != nil  || player5 != nil || player6 != nil || player7 != nil || player8 != nil
@@ -342,7 +346,11 @@ public final class PVControllerManager: NSObject, ObservableObject {
         }
 
         let rawController = controller
-        let controller = physicalProfileWrapper(for: controller)
+        #if os(iOS)
+        let controller = rawController.pvIsPublishedSteamController ? rawController : physicalProfileWrapper(for: rawController)
+        #else
+        let controller = physicalProfileWrapper(for: rawController)
+        #endif
 
         objectWillChange.send()
         let wrapper = getRemappableController(for: controller)
@@ -453,85 +461,6 @@ public final class PVControllerManager: NSObject, ObservableObject {
         }
     }
 
-    /// Creates and connects the virtual keyboard-backed controller.
-    ///
-    /// Deliberately posts NO touch-control UI notifications — those describe a *hardware*
-    /// change and belong to `handleKeyboardConnect`. Settings-triggered rebuilds share this
-    /// so they don't churn the on-screen controls.
-    /// - Returns: `true` if a controller was created and connected.
-    @MainActor
-    @discardableResult
-    private func buildKeyboardController() -> Bool {
-        if PVControllerManager.shared.skipKeyBinding {
-            return false
-        }
-        guard let controller = GCKeyboard.coalesced?.createController() else {
-            return false
-        }
-        keyboardController = controller
-        PVControllerManager.shared.connectController(controller)
-        return true
-    }
-
-    /// Tears down the virtual keyboard-backed controller. Posts no UI notifications,
-    /// for the same reason as `buildKeyboardController()`.
-    /// - Returns: `true` if a controller was present and disconnected.
-    @MainActor
-    @discardableResult
-    private func teardownKeyboardController() -> Bool {
-        guard let controller = keyboardController else {
-            return false
-        }
-        keyboardController = nil
-        PVControllerManager.shared.disconnectController(controller)
-        return true
-    }
-
-    @MainActor
-    @objc func handleKeyboardConnect(_ note: Notification?) {
-        ILOG("Keyboard Connected")
-        if buildKeyboardController() {
-            NotificationCenter.default.post(name: Notification.Name("HideTouchControls"), object: nil)
-        }
-    }
-
-    @MainActor
-    @objc func handleKeyboardDisconnect(_ note: Notification?) {
-        ILOG("Keyboard Disconnected")
-        if teardownKeyboardController() {
-            NotificationCenter.default.post(name: Notification.Name("ShowTouchControls"), object: nil)
-        }
-    }
-
-    /// Rebuilds the virtual keyboard-backed GCController so freshly saved
-    /// key bindings take effect immediately.
-    ///
-    /// `handleKeyboardDisconnect`/`handleKeyboardConnect` talk directly to the GameController
-    /// APIs and deliberately do NOT post `.GCKeyboardDidConnect` (see their call sites in
-    /// `setupNotifications`, which post real hardware-change notifications separately).
-    /// `GamepadManager` only attaches its navigation handlers to the virtual keyboard
-    /// controller from its own init or from that notification, so without this explicit
-    /// re-attach the freshly rebuilt controller would have no navigation handlers at all —
-    /// arrow keys/Space would stop driving the TVMedia UI until an app relaunch or a real
-    /// keyboard unplug/replug. Re-attaching directly (rather than posting
-    /// `.GCKeyboardDidConnect`) also avoids falsely notifying other observers of that
-    /// notification — e.g. `KeyboardMappingView.abortCaptureForHardwareChange` — which
-    /// specifically care about genuine hardware changes, not a settings-triggered rebuild.
-    /// `connectKeyboardControllerIfAvailable()` itself no-ops when the user hasn't opted
-    /// into controller-style navigation, so this is safe to call unconditionally.
-    ///
-    /// It uses the notification-free `teardownKeyboardController()`/`buildKeyboardController()`
-    /// rather than the `handleKeyboard…` hardware handlers: those post `ShowTouchControls`
-    /// then `HideTouchControls` back-to-back, which would churn the on-screen controls'
-    /// visibility on every rebind. Worse, when `skipKeyBinding` is set the connect half
-    /// returns early without re-posting `HideTouchControls`, which would strand the touch
-    /// controls visible after a settings change.
-    @MainActor
-    public func rebuildKeyboardController() {
-        teardownKeyboardController()
-        buildKeyboardController()
-        GamepadManager.shared.connectKeyboardControllerIfAvailable()
-    }
 
     public override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
         if keyPath == "kICadeControllerSettingKey" {
@@ -625,6 +554,11 @@ public final class PVControllerManager: NSObject, ObservableObject {
         } else if let aController = keyboardController {
             controllers.append(aController)
         }
+        #if os(iOS)
+        for pad in steamController2026Pads where !controllers.contains(where: { $0 === pad }) {
+            controllers.append(pad)
+        }
+        #endif
         // ignore the bogus controller in the simulator
         if isSimulator {
             controllers = controllers.filter({$0.vendorName != nil})
@@ -756,9 +690,14 @@ public final class PVControllerManager: NSObject, ObservableObject {
 
 #if !targetEnvironment(macCatalyst) && canImport(SteamController) && !os(macOS)
     func setSteamControllersMode(_ mode: SteamControllerMode) {
+        // The 2015 driver scans as soon as its manager is created. Its only
+        // caller is tvOS. Starting it on iOS would connect the same GATT
+        // service as the 2026 driver and publish a pad that never reports input.
+        #if os(tvOS)
         for controller in SteamControllerManager.shared().controllers {
             controller.steamControllerMode = mode
         }
+        #endif
     }
 #endif
 
@@ -807,6 +746,118 @@ public final class PVControllerManager: NSObject, ObservableObject {
                 }
             }
         }
+    }
+}
+
+extension PVControllerManager {
+    /// Creates and connects the virtual keyboard-backed controller.
+    ///
+    /// Deliberately posts NO touch-control UI notifications — those describe a *hardware*
+    /// change and belong to `handleKeyboardConnect`. Settings-triggered rebuilds share this
+    /// so they don't churn the on-screen controls.
+    /// - Returns: `true` if a controller was created and connected.
+    @MainActor
+    @discardableResult
+    private func buildKeyboardController() -> Bool {
+        if PVControllerManager.shared.skipKeyBinding {
+            return false
+        }
+        guard let controller = GCKeyboard.coalesced?.createController() else {
+            return false
+        }
+        keyboardController = controller
+        PVControllerManager.shared.connectController(controller)
+        return true
+    }
+
+    #if os(iOS)
+    /// Drops the keyboard controller when it is the pad's lizard-mode keyboard.
+    @MainActor
+    func releaseSteamLizardKeyboard() {
+        guard SteamController2026Registry.shouldIgnoreKeyboard(vendorName: GCKeyboard.coalesced?.vendorName) else { return }
+        teardownKeyboardController()
+    }
+
+    @MainActor
+    func attachSteamController2026(_ controller: GCController) {
+        if !steamController2026Pads.contains(where: { $0 === controller }) {
+            steamController2026Pads.append(controller)
+        }
+        guard !isAssigned(controller) else { return }
+        NotificationCenter.default.post(name: .GCControllerDidConnect, object: controller)
+    }
+
+    @MainActor
+    func detachSteamController2026(_ controller: GCController) {
+        steamController2026Pads.removeAll { $0 === controller }
+        NotificationCenter.default.post(name: .GCControllerDidDisconnect, object: controller)
+    }
+    #endif
+
+    /// Tears down the virtual keyboard-backed controller. Posts no UI notifications,
+    /// for the same reason as `buildKeyboardController()`.
+    /// - Returns: `true` if a controller was present and disconnected.
+    @MainActor
+    @discardableResult
+    private func teardownKeyboardController() -> Bool {
+        guard let controller = keyboardController else {
+            return false
+        }
+        keyboardController = nil
+        PVControllerManager.shared.disconnectController(controller)
+        return true
+    }
+
+    @MainActor
+    @objc func handleKeyboardConnect(_ note: Notification?) {
+        ILOG("Keyboard Connected")
+        #if os(iOS)
+        if SteamController2026Registry.shouldIgnoreKeyboard(vendorName: GCKeyboard.coalesced?.vendorName) {
+            ILOG("Ignoring the Steam Controller's lizard-mode keyboard")
+            return
+        }
+        #endif
+        if buildKeyboardController() {
+            NotificationCenter.default.post(name: Notification.Name("HideTouchControls"), object: nil)
+        }
+    }
+
+    @MainActor
+    @objc func handleKeyboardDisconnect(_ note: Notification?) {
+        ILOG("Keyboard Disconnected")
+        if teardownKeyboardController() {
+            NotificationCenter.default.post(name: Notification.Name("ShowTouchControls"), object: nil)
+        }
+    }
+
+    /// Rebuilds the virtual keyboard-backed GCController so freshly saved
+    /// key bindings take effect immediately.
+    ///
+    /// `handleKeyboardDisconnect`/`handleKeyboardConnect` talk directly to the GameController
+    /// APIs and deliberately do NOT post `.GCKeyboardDidConnect` (see their call sites in
+    /// `setupNotifications`, which post real hardware-change notifications separately).
+    /// `GamepadManager` only attaches its navigation handlers to the virtual keyboard
+    /// controller from its own init or from that notification, so without this explicit
+    /// re-attach the freshly rebuilt controller would have no navigation handlers at all —
+    /// arrow keys/Space would stop driving the TVMedia UI until an app relaunch or a real
+    /// keyboard unplug/replug. Re-attaching directly (rather than posting
+    /// `.GCKeyboardDidConnect`) also avoids falsely notifying other observers of that
+    /// notification — e.g. `KeyboardMappingView.abortCaptureForHardwareChange` — which
+    /// specifically care about genuine hardware changes, not a settings-triggered rebuild.
+    /// `connectKeyboardControllerIfAvailable()` itself no-ops when the user hasn't opted
+    /// into controller-style navigation, so this is safe to call unconditionally.
+    ///
+    /// It uses the notification-free `teardownKeyboardController()`/`buildKeyboardController()`
+    /// rather than the `handleKeyboard…` hardware handlers: those post `ShowTouchControls`
+    /// then `HideTouchControls` back-to-back, which would churn the on-screen controls'
+    /// visibility on every rebind. Worse, when `skipKeyBinding` is set the connect half
+    /// returns early without re-posting `HideTouchControls`, which would strand the touch
+    /// controls visible after a settings change.
+    @MainActor
+    public func rebuildKeyboardController() {
+        teardownKeyboardController()
+        buildKeyboardController()
+        GamepadManager.shared.connectKeyboardControllerIfAvailable()
     }
 }
 

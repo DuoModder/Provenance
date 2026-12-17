@@ -1492,7 +1492,7 @@ final class PVEmulatorViewController: PVEmulatorViewControllerRootClass, Emulato
     /// The input depends on the pad and on whether the system uses Select, and on tvOS
     /// nothing on screen opens the menu.
     private func showPauseMenuHintToast() {
-        let controllers = PVControllerManager.shared.controllers.filter { !$0.isSnapshot }
+        let controllers = PVControllerManager.shared.controllers.filter { !$0.isSnapshot || $0.pvIsPublishedSteamController }
         let plans = controllers.map { controller in
             pauseTriggerMonitor?.bindingPlan(for: controller)
                 ?? PauseMenuBindingPolicy.plan(for: controller.pauseMenuCapabilities, systemUsesSelect: true)

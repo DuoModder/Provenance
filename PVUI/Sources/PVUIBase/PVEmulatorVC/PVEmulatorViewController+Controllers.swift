@@ -148,6 +148,7 @@ extension PVEmulatorViewController {
     /// the original controller even when the manager exposes its synthesized Nintendo profile.
     private static func isGameplayController(_ controller: GCController) -> Bool {
         let physical = (controller as? PhysicalProfileController)?.base ?? controller
+        if physical.pvIsPublishedSteamController { return true }
         return !physical.isSnapshot && !physical.isRemote
             && (physical.extendedGamepad != nil || physical.microGamepad != nil
                 || PhysicalProfileController.isNeeded(for: physical))
