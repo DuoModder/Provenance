@@ -48,6 +48,8 @@ let package = Package(
         .package(url: "https://github.com/Provenance-Emu/PVDependencies.git", from: "1.0.2"),
         /// Direct dependency so `PVUIBase` can `import GamepadKit` (the synthesized-pad wrapper PVSupport configures).
         .package(url: "https://github.com/Provenance-Emu/GamepadKit.git", .exact("0.4.0")),
+        /// 2026 Steam Controller (Bluetooth LE). MIT; sources vendored from DuoModder/NX2Apple.
+        .package(path: "../SteamControllerKit"),
         .package(url: "https://github.com/Provenance-Emu/PVLogging.git", .upToNextMinor(from: "1.0.1")),
         .package(path: "../PVPatreon"),
         .package(path: "../PVSupport"),
@@ -134,6 +136,7 @@ let package = Package(
             dependencies: [
                 .product(name: "PVSystems", package: "PVSystems"),
                 .product(name: "GamepadKit", package: "GamepadKit"),
+                .product(name: "SteamControllerKit", package: "SteamControllerKit", condition: .when(platforms: [.iOS])),
                 .product(name: "PVLookup", package: "PVLookup"),
                 .product(name: "SkinKit2Render", package: "SkinKit"),
                 .product(name: "SkinKitCore", package: "SkinKit"),

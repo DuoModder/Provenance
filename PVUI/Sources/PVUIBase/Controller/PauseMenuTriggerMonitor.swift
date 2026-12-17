@@ -124,7 +124,9 @@ final class PauseMenuTriggerMonitor {
         let pads = controllers()
         var seen: Set<ObjectIdentifier> = []
         /// Snapshots are the keyboard-backed controller, which has its own menu shortcut.
-        for pad in pads where pad.extendedGamepad != nil && !pad.isSnapshot {
+        /// The 2026 Steam Controller is the exception: it is published as a snapshot
+        /// so it can carry a D-pad, Menu, View and stick clicks.
+        for pad in pads where pad.extendedGamepad != nil && (!pad.isSnapshot || pad.pvIsPublishedSteamController) {
             let id = ObjectIdentifier(pad)
             seen.insert(id)
             var detector = currentDetector(for: pad, id: id)

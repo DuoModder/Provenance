@@ -67,6 +67,11 @@ struct ProvenanceApp: App {
         }
         // SkinKit's hooks (storage, case skins, theme, settings) before anything touches a skin.
         SkinKitSetup.configure()
+        #if os(iOS)
+        // 2026 Steam Controller. Kept alive for the whole process so the pad
+        // does not fall back to keyboard-and-mouse mode during menus or play.
+        SteamController2026Session.shared.start()
+        #endif
         // Publish distribution/pending ownership before services can admit background ROM I/O.
         CloudSyncUpsellView.reconcileFreeSyncScope()
         PVApplicationServices.shared.start()

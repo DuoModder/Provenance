@@ -28,6 +28,8 @@ public enum PauseMenuTrigger: String, Equatable, Sendable, CaseIterable {
     case legacyPause
     /// A Switch Online pad's own trigger (Home, or Select + Start), fired by GamepadKit's `PhysicalProfileController`.
     case profileTrigger
+    /// The 2026 Steam Controller's Steam button, which is not an extended-gamepad element.
+    case steamButton
 }
 
 /// What a pad exposes, reduced to what the pause binding depends on.
@@ -158,7 +160,7 @@ public struct PauseMenuButtonSample: Equatable, Sendable {
         case .thumbstickChord: return leftThumbstickButton && rightThumbstickButton
         case .startSelectChord: return options && menu
         case .home: return home
-        case .legacyPause, .profileTrigger: return false
+        case .legacyPause, .profileTrigger, .steamButton: return false
         }
     }
 }
@@ -226,6 +228,7 @@ public extension PauseMenuTrigger {
         case .home: return String(localized: "Press Home on your controller to open the pause menu")
         case .legacyPause: return String(localized: "Press Menu on your controller to open the pause menu")
         case .profileTrigger: return String(localized: "Press Home, or Select + Start, to open the pause menu")
+        case .steamButton: return String(localized: "Press the Steam button to open the pause menu")
         }
     }
 
@@ -234,7 +237,7 @@ public extension PauseMenuTrigger {
         case .touchpadButton: return "hand.tap.fill"
         case .shareButton, .options: return "square.and.arrow.up"
         case .thumbstickChord: return "l.joystick.fill"
-        case .startSelectChord, .home, .legacyPause, .profileTrigger: return "gamecontroller.fill"
+        case .startSelectChord, .home, .legacyPause, .profileTrigger, .steamButton: return "gamecontroller.fill"
         }
     }
 }
